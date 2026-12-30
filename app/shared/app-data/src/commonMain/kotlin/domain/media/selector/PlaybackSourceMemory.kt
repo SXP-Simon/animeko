@@ -129,6 +129,17 @@ class PlaybackSourceMemory(private val clock: Clock = Clock.System) {
         }
     }
 
+    /** 明确重新检测失败线路时清除失败记录与本集待定失败，保留成功经验、持久化偏好与禁用状态。 */
+    fun retryFailures() {
+        state.update {
+            it.copy(
+                snapshot = it.snapshot.copy(failures = emptyMap()),
+                pendingEpisodeId = null,
+                pendingFailures = emptyMap(),
+            )
+        }
+    }
+
     /** 仅更新已知的系统网络连通状态，不中断播放或重建剧集会话。 */
     fun updateEnvironment(environment: NetworkEnvironment?) {
         if (environment == null) return

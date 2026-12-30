@@ -48,6 +48,7 @@ import me.him188.ani.app.domain.media.selector.MediaSelector
 import me.him188.ani.app.domain.media.selector.MediaSelectorAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.MediaSelectorAutoSelectUseCaseImpl
 import me.him188.ani.app.domain.media.selector.MediaSelectorSourceTiers
+import me.him188.ani.app.domain.media.selector.PlaybackAutoSelectionState
 import me.him188.ani.app.domain.media.selector.PlaybackSourceMemory
 import me.him188.ani.app.domain.media.selector.ReplayBrowseMemoryUseCase
 import me.him188.ani.app.domain.media.selector.ReplayMissReason
@@ -63,6 +64,8 @@ import me.him188.ani.datasources.api.WebMediaRoute
 import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.utils.coroutines.childScope
 import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.PlaybackErrorCode
+import org.openani.mediamp.PlaybackException
 import org.openani.mediamp.source.UriMediaData
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
@@ -514,6 +517,108 @@ class AutoSelectExtensionTest : AbstractPlayerExtensionTest() {
         testScope.cancel()
     }
 
+    @Test
+    fun `exhausted automatic selection is cleared when a manually chosen resource loads`() = runTest {
+        val (testScope, suite, state) = createCase { _, suite ->
+            suite.mediaSelectorTestBuilder.delayedMediaSource("web", kind = MediaSourceKind.WEB).complete(emptyList())
+        }
+        initializeTest(suite, defaultSettings.copy(preferKind = MediaSourceKind.WEB))
+        val bundle = state.episodeSessionFlow.value.fetchSelectFlow.filterNotNull().first()
+        assertIs<PlaybackAutoSelectionState.State.Exhausted>(bundle.autoSelectionState.state.value)
+
+        bundle.mediaSelector.select(suite.mediaSelectorTestBuilder.createMedia("manual", kind = MediaSourceKind.WEB))
+        advanceUntilIdle()
+
+        assertSame(PlaybackAutoSelectionState.State.Idle, bundle.autoSelectionState.state.value)
+        assertEquals(MediaStatus.Ready, suite.player.state.value.mediaStatus)
+        testScope.cancel()
+    }
+
+    @Test
+    fun `retry failed routes clears inherited failures and restarts selection after exhaustion`() = runTest {
+        mediaSelectorSettings.value = defaultSettings.copy(preferKind = MediaSourceKind.WEB)
+        val media: Media
+        val (testScope, suite, state) = createCase(listOf(AutoSelectExtension, SwitchMediaOnPlayerErrorExtension)) { _, suite ->
+            suite.mediaSelectorTestBuilder.savedUserPreference.value = MediaPreference.Any
+            suite.registerComponent<GetVideoScaffoldConfigUseCase> {
+                GetVideoScaffoldConfigUseCase { flowOf(VideoScaffoldConfig.AllDisabled.copy(autoSwitchMediaOnPlayerError = true)) }
+            }
+            val original = suite.mediaSelectorTestBuilder.createMedia("web", kind = MediaSourceKind.WEB)
+            media = original.copy(properties = original.properties.copy(
+                webRoute = WebMediaRoute("https://site/subject/1", "line-1", "config"),
+            ))
+            suite.mediaSelectorTestBuilder.delayedMediaSource("web", kind = MediaSourceKind.WEB).complete(listOf(media))
+        }
+        state.playbackSourceMemory.updateEnvironment(NetworkEnvironment("wifi", true))
+        val originalInherited = suite.mediaSelectorTestBuilder.createMedia("web-other", kind = MediaSourceKind.WEB)
+        val inherited = originalInherited.copy(
+            properties = originalInherited.properties.copy(
+                webRoute = WebMediaRoute("https://site/subject/1", "line-2", "config"),
+            ),
+        )
+        // 上一集在其他线路留下的跨集失败记录与本集耗尽同时存在时，显式重试会一并清除并重建当前集选择。
+        val previousAttempt = state.playbackSourceMemory.beginAttempt(initialEpisodeId - 1, inherited)
+        state.playbackSourceMemory.recordFailure(previousAttempt, PlaybackSourceMemory.FailureReason.RESOLUTION)
+        state.playbackSourceMemory.finishAttempt(previousAttempt)
+
+        state.switchEpisode(initialEpisodeId + 1)
+        advanceUntilIdle()
+        state.assertSelected(media, suite)
+        suite.player.injectError(PlaybackException(PlaybackErrorCode.IO, "test"))
+        advanceUntilIdle()
+        assertIs<PlaybackAutoSelectionState.State.Exhausted>(
+            state.episodeSessionFlow.value.fetchSelectFlow.filterNotNull().first().autoSelectionState.state.value,
+        )
+        assertEquals(2, state.playbackSourceMemory.snapshot().failures.size)
+        val callsBeforeRetry = autoSelectCalls
+
+        state.retryFailedPlaybackSources()
+        advanceUntilIdle()
+
+        state.assertSelected(media, suite)
+        assertTrue(autoSelectCalls > callsBeforeRetry)
+        assertTrue(state.playbackSourceMemory.snapshot().failures.isEmpty())
+        testScope.cancel()
+    }
+
+    @Test
+    fun `exhausted playback retries single episode failures and resources without route identity`() = runTest {
+        for (hasRoute in listOf(true, false)) {
+            mediaSelectorSettings.value = defaultSettings.copy(preferKind = MediaSourceKind.WEB)
+            val media: Media
+            val (testScope, suite, state) = createCase(listOf(AutoSelectExtension, SwitchMediaOnPlayerErrorExtension)) { _, suite ->
+                suite.mediaSelectorTestBuilder.savedUserPreference.value = MediaPreference.Any
+                suite.registerComponent<GetVideoScaffoldConfigUseCase> {
+                    GetVideoScaffoldConfigUseCase { flowOf(VideoScaffoldConfig.AllDisabled.copy(autoSwitchMediaOnPlayerError = true)) }
+                }
+                val original = suite.mediaSelectorTestBuilder.createMedia("web", kind = MediaSourceKind.WEB)
+                media = original.copy(properties = original.properties.copy(
+                    webRoute = if (hasRoute) WebMediaRoute("https://site/subject/1", "line-1", "config") else null,
+                ))
+                suite.mediaSelectorTestBuilder.delayedMediaSource("web", kind = MediaSourceKind.WEB).complete(listOf(media))
+            }
+            val oldSession = state.episodeSessionFlow.value
+            val oldMediaData = suite.player.mediaData.value
+            suite.player.injectError(PlaybackException(if (hasRoute) PlaybackErrorCode.DECODING else PlaybackErrorCode.IO, "test"))
+            advanceUntilIdle()
+            assertIs<PlaybackAutoSelectionState.State.Exhausted>(
+                oldSession.fetchSelectFlow.filterNotNull().first().autoSelectionState.state.value,
+            )
+
+            state.retryFailedPlaybackSources()
+            advanceUntilIdle()
+
+            assertNotSame(oldSession, state.episodeSessionFlow.value)
+            assertNotSame(oldMediaData, suite.player.mediaData.value)
+            assertEquals(MediaStatus.Ready, suite.player.state.value.mediaStatus)
+            assertEquals(media, state.mediaSelectorFlow.filterNotNull().first().selected.value)
+            assertSame(
+                PlaybackAutoSelectionState.State.Idle,
+                state.episodeSessionFlow.value.fetchSelectFlow.filterNotNull().first().autoSelectionState.state.value,
+            )
+            testScope.cancel()
+        }
+    }
     private suspend fun EpisodeFetchSelectPlayState.assertSelected(
         expected: Media?,
         suite: EpisodePlayerTestSuite

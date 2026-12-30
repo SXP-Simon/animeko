@@ -83,6 +83,7 @@ import me.him188.ani.utils.logging.warn
 import org.koin.core.Koin
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
+import org.openani.mediamp.isMediaLoaded
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -420,6 +421,24 @@ class EpisodeFetchSelectPlayState(
         episodeSessionFlow.value.restartLoad()
     }
 
+    /** 明确重新检测失败线路。正常播放只恢复候选资格；报错或尚未选中资源时重建当前集尝试。 */
+    suspend fun retryFailedPlaybackSources() {
+        val session = episodeSessionFlow.value
+        session.fetchSelectFlow.replayCache.lastOrNull()?.autoSelectionState?.reset()
+        playbackSourceMemory.retryFailures()
+        restartPlaybackIfNeeded(session)
+    }
+
+    private suspend fun restartPlaybackIfNeeded(session: EpisodeSession) {
+        if (episodeSessionFlow.value !== session) return
+        val awaitingSelection = session.fetchSelectFlow.replayCache.lastOrNull()?.mediaSelector?.selected?.value == null &&
+            !player.state.value.isMediaLoaded
+        val failed = player.state.value.mediaStatus is MediaStatus.Error ||
+            playerSession.videoLoadingState.value is VideoLoadingState.Failed
+        if (awaitingSelection || failed) {
+            switchEpisode(session.episodeId, EpisodeSwitchTrigger.RETRY)
+        }
+    }
     private suspend fun EpisodeSession.startSessionScopeTasks() {
         /**
          * Session-scope tasks are non-stopping, and is not aware of app lifecycle.
@@ -487,6 +506,7 @@ class EpisodeFetchSelectPlayState(
                             fetchSelect.mediaSelector.selected.filterNotNull(),
                             castRouteFlow,
                         ) { media, route -> media to route }.collectLatest { (media, route) ->
+                            fetchSelect.autoSelectionState.reset()
                             val infoBundle = episodeSession.infoBundleFlow
                                 .filterNotNull()
                                 .first()

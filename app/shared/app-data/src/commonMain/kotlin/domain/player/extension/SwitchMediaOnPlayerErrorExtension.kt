@@ -177,8 +177,16 @@ class SwitchMediaOnPlayerErrorExtension(
                     if (signal != null) {
                         val failedMedia = bundle.mediaSelector.selected.value ?: return@collectLatest
                         if (failedMedia.mediaId != signal.loadResult.mediaId) return@collectLatest
-                        val handling = handleError(bundle.mediaFetchSession, bundle.mediaSelector)
-                        recordAutoSwitch(episode, signal.trigger, failedMedia, handling, blacklist.size)
+                        val selectionAttempt = bundle.autoSelectionState.begin()
+                        try {
+                            val handling = handleError(bundle.mediaFetchSession, bundle.mediaSelector)
+                            if (handling is PlayerLoadErrorHandling.Attempted) {
+                                bundle.autoSelectionState.finish(selectionAttempt, handling.outcome)
+                            }
+                            recordAutoSwitch(episode, signal.trigger, failedMedia, handling, blacklist.size)
+                        } finally {
+                            bundle.autoSelectionState.cancel(selectionAttempt)
+                        }
                     } // else: cancel selection
                 }
         }
