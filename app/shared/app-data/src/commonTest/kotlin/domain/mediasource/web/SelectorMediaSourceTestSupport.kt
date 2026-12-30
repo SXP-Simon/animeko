@@ -71,7 +71,17 @@ internal class InMemoryWebSearchSessionCacheDao : WebSearchSessionCacheDao {
     private var nextId = 1L
 
     override suspend fun insertAll(items: List<WebSearchSessionCacheEntity>) {
-        items.forEach { rows += it.copy(id = nextId++) }
+        items.forEach { item ->
+            rows.removeAll {
+                it.requesterSubjectId == item.requesterSubjectId &&
+                    it.mediaSourceId == item.mediaSourceId &&
+                    it.subjectName == item.subjectName &&
+                    it.subjectUrl == item.subjectUrl &&
+                    it.channel == item.channel &&
+                    it.episodeName == item.episodeName
+            }
+            rows += item.copy(id = nextId++)
+        }
     }
 
     override suspend fun deletePage(

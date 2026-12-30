@@ -386,6 +386,32 @@ class AniDatabaseMigrationTest {
     }
 
     @Test
+    fun `v33 to v34 marks existing web search cache rows as unreliable channel identity`() {
+        val helper = createHelper()
+        helper.createDatabase(33).use { connection ->
+            connection.execSQL(
+                "INSERT INTO `web_search_session_cache` (`requesterSubjectId`, `mediaSourceId`, `subjectName`, " +
+                    "`subjectPageName`, `subjectInternalId`, `subjectUrl`, `subjectPartialUrl`, `channel`, " +
+                    "`episodeName`, `episodeSortOrEp`, `playUrl`, `cachedAt`, `expiresAt`) " +
+                    "VALUES (1, 'web', 'Show', 'Show', '1', 'https://site/1', '/1', 'Line1', 'EP01', '1', " +
+                    "'https://site/play/1', 1000, 9000)",
+            )
+        }
+        helper.runMigrationsAndValidate(34, emptyList()).use { connection ->
+            assertContains(connection.columnNames("web_search_session_cache"), "hasReliableChannelIdentity")
+            connection.prepare(
+                "SELECT `channel`, `playUrl`, `hasReliableChannelIdentity` FROM `web_search_session_cache` WHERE `requesterSubjectId` = 1",
+            ).use { statement ->
+                assertTrue(statement.step())
+                assertEquals("Line1", statement.getText(0))
+                assertEquals("https://site/play/1", statement.getText(1))
+                assertEquals(0L, statement.getLong(2))
+                assertFalse(statement.step())
+            }
+        }
+    }
+
+    @Test
     fun `MIG-04 缺失手动19-20迁移时从v16迁移到v21失败`() {
         val helper = createHelper()
         helper.createDatabase(16).use {}

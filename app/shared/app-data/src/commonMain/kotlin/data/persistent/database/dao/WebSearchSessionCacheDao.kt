@@ -9,6 +9,7 @@
 
 package me.him188.ani.app.data.persistent.database.dao
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -83,6 +84,12 @@ data class WebSearchSessionCacheEntity(
      * TTL 在写入时取数据源配置与用户设置中的较小者, 之后的读取与清理只依据本字段.
      */
     val expiresAt: Long,
+    /**
+     * 写入时线路名称是否能唯一标识条目页分组。
+     * 同名分组合并、同集多地址或旧版本缓存行设为 `false`，读取时仅提供可播放资源而不建立跨集线路身份。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val hasReliableChannelIdentity: Boolean = false,
 )
 
 @Dao
