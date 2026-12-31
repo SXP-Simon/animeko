@@ -32,6 +32,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** 使用实际播放页状态验证加载回调、进度观察和页面生命周期的接线。 */
@@ -69,13 +70,19 @@ class PlaybackMemoryLifecycleTest : AbstractPlayerExtensionTest() {
         }
         assertTrue(memory.snapshot().isRecentSuccess(media))
         assertEquals(1, memory.snapshot().failures.size)
-        assertTrue(memory.snapshot().allows(media))
+
+        // 重试历史失败线路只恢复候选资格，不能打断正在正常播放的 C。
+        val opened = suite.player.mediaData.value
+        state.retryFailedPlaybackSources()
+        runCurrent()
+        assertSame(opened, suite.player.mediaData.value)
         assertEquals(5_000, suite.player.currentPositionMillis.value)
+        assertTrue(memory.snapshot().failures.isEmpty())
 
         state.switchEpisode(initialEpisodeId + 1)
         advanceUntilIdle()
         assertTrue(memory.snapshot().isRecentSuccess(media))
-        assertEquals(1, memory.snapshot().failures.size)
+        assertTrue(memory.snapshot().failures.isEmpty())
         state.onClose()
         assertNull(memory.snapshot().recentSuccess)
         assertTrue(memory.snapshot().failures.isEmpty())
