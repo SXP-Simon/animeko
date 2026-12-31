@@ -56,6 +56,7 @@ class SelectorMediaSourceEpisodeCacheRepository(
         subjectInfo: WebSearchSubjectInfo,
         episodeInfos: List<WebSearchEpisodeInfo>,
         sourceCacheTtl: Duration,
+        ambiguousChannelNames: Set<String?>? = null,
     ) = withContext(defaultDispatcher) {
         val ttl = minOf(sourceCacheTtl, userTtl())
         if (ttl <= Duration.ZERO) {
@@ -71,6 +72,7 @@ class SelectorMediaSourceEpisodeCacheRepository(
                     requesterSubjectId, mediaSourceId, subjectName, subjectInfo,
                     cachedAt = now,
                     expiresAt = now + ttl.inWholeMilliseconds,
+                    hasReliableChannelIdentity = ambiguousChannelNames != null && it.channel !in ambiguousChannelNames,
                 )
             },
         )
@@ -123,6 +125,17 @@ class SelectorMediaSourceEpisodeCacheRepository(
                 .groupBy { it.subjectUrl } // preserves encounter (insertion) order
                 .map { (_, rows) ->
                     val first = rows.first()
+                    val unreliableChannelNames = buildSet {
+                        for (row in rows) {
+                            if (row.hasReliableChannelIdentity) continue
+                            if (row.channel.isEmpty()) {
+                                add(null)
+                                add("")
+                            } else {
+                                add(row.channel)
+                            }
+                        }
+                    }
                     WebSearchCache(
                         webSubjectInfo = WebSearchSubjectInfo(
                             internalId = first.subjectInternalId,
@@ -132,6 +145,7 @@ class SelectorMediaSourceEpisodeCacheRepository(
                             origin = null,
                         ),
                         webEpisodeInfos = rows.map { it.toWebSearchEpisodeInfo() },
+                        unreliableChannelNames = unreliableChannelNames,
                     )
                 }
         }
@@ -140,6 +154,7 @@ class SelectorMediaSourceEpisodeCacheRepository(
 data class WebSearchCache(
     val webSubjectInfo: WebSearchSubjectInfo,
     val webEpisodeInfos: List<WebSearchEpisodeInfo>,
+    val unreliableChannelNames: Set<String?> = emptySet(),
 )
 
 private fun WebSearchEpisodeInfo.toEntity(
@@ -149,6 +164,7 @@ private fun WebSearchEpisodeInfo.toEntity(
     subjectInfo: WebSearchSubjectInfo,
     cachedAt: Long,
     expiresAt: Long,
+    hasReliableChannelIdentity: Boolean,
 ): WebSearchSessionCacheEntity {
     return WebSearchSessionCacheEntity(
         requesterSubjectId = requesterSubjectId,
@@ -164,6 +180,7 @@ private fun WebSearchEpisodeInfo.toEntity(
         playUrl = playUrl,
         cachedAt = cachedAt,
         expiresAt = expiresAt,
+        hasReliableChannelIdentity = hasReliableChannelIdentity,
     )
 }
 

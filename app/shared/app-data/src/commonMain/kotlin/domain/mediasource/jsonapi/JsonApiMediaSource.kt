@@ -534,6 +534,7 @@ class JsonApiMediaSource(
                     subject.toWebSearchSubjectInfo(),
                     episodes.map { it.toWebSearchEpisodeInfo() },
                     sourceCacheTtl = searchConfig.searchCacheTtl,
+                    ambiguousChannelNames = ambiguous,
                 )
                 addAll(selectMedia(subject, episodes, filterContext, sourceNames, ambiguous))
             }
@@ -590,7 +591,7 @@ class JsonApiMediaSource(
                         url = row.playUrl,
                     )
                 }
-                val ambiguous = rows.ambiguousChannelNames()
+                val ambiguous = cache.unreliableChannelNames + rows.ambiguousChannelNames()
                 addAll(selectMedia(subject, episodes, filterContext, sourceNames, ambiguous))
             }
         }.takeIf { it.isNotEmpty() }

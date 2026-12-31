@@ -330,7 +330,7 @@ class SelectorMediaSource(
             ?: SelectorEpisodeProbe(query.episodeSort, query.episodeEp, query.episodeName)
         return buildList {
             for (cache in caches) {
-                val ambiguous = cache.webEpisodeInfos.ambiguousChannelNames()
+                val ambiguous = cache.unreliableChannelNames + cache.webEpisodeInfos.ambiguousChannelNames()
                 val page = selectPageMedia(
                     pageName = cache.webSubjectInfo.name,
                     subjectUrl = cache.webSubjectInfo.fullUrl,
@@ -479,6 +479,7 @@ class SelectorMediaSource(
                 repository.addCache(
                     subjectId, mediaSourceId, query.subjectName, subjectInfo, episodes,
                     sourceCacheTtl = searchConfig.searchCacheTtl,
+                    ambiguousChannelNames = ambiguous,
                 )
                 addAll(
                     selectPageMedia(
